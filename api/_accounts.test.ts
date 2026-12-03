@@ -11,6 +11,8 @@ import { hashPassword, verifyPassword } from './_password.js';
 type Row = Record<string, unknown>;
 let rows: Row[] = [];
 let migrationRun = true;
+/** false = the "sign everyone out" column (2026-12-03 migration) doesn't exist yet */
+let signOutColumn = true;
 
 /** Just enough of Supabase's REST API (PostgREST) for the profiles table. */
 async function fakeSupabase(input: string | URL | Request, init: RequestInit = {}): Promise<Response> {
@@ -24,6 +26,9 @@ async function fakeSupabase(input: string | URL | Request, init: RequestInit = {
   const match = (r: Row) => filters.every(([k, v]) => v === 'is.null' ? r[k] == null : v === 'not.is.null' ? r[k] != null
     : v.startsWith('eq.') && String(r[k]) === decodeURIComponent(v.slice(3)));
   if (method === 'GET') return new Response(JSON.stringify(rows.filter(match)));
+  if (method === 'PATCH' && !signOutColumn && 'signed_out_at' in JSON.parse(String(init.body))) {
+    return new Response(JSON.stringify({ code: 'PGRST204', message: "Could not find the 'signed_out_at' column of 'profiles' in the schema cache" }), { status: 400 });
+  }
   if (method === 'PATCH') { rows.filter(match).forEach(r => Object.assign(r, JSON.parse(String(init.body)))); return new Response(null, { status: 204 }); }
   if (method === 'POST') {
     const body = JSON.parse(String(init.body)) as Row;
@@ -181,7 +186,7 @@ describe('Manage accounts (admins)', () => {
   const saved = { ...process.env };
   let admin: Row, member: Row;
   beforeEach(async () => {
-    rows = []; migrationRun = true;
+    rows = []; migrationRun = true; signOutColumn = true;
     process.env.SUPABASE_URL = 'https://fake.supabase.co';
     process.env.SUPABASE_SERVICE_ROLE_KEY = 'fake-key';
     process.env.SESSION_SECRET = 'x'.repeat(40);
@@ -191,7 +196,40 @@ describe('Manage accounts (admins)', () => {
     member = await addPasswordUser('member', 'member-password', {});
     rows.push(admin);
   });
-  afterEach(() => { process.env = { ...saved }; vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+  afterEach(() => { process.env = { ...saved }; vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+  it('only admins can sign everyone out', async () => {
+    expect((await call('POST', 'admin-sign-out-everyone', {}, asUser(member.id as string))).statusCode).toBe(403);
+    expect((await call('POST', 'admin-sign-out-everyone')).statusCode).toBe(401);
+    expect(rows.every(r => r.signed_out_at == null)).toBe(true);
+  });
+
+  it('"Sign everyone out" ends every earlier sign-in, keeps the admin signed in on this device, and people can sign in again', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-03T09:00:00Z'));
+    const memberEarlier = asUser(member.id as string);
+    const adminOtherDevice = asUser(admin.id as string);
+
+    vi.setSystemTime(new Date('2026-12-03T09:05:00Z'));
+    const r = await call('POST', 'admin-sign-out-everyone', {}, asUser(admin.id as string));
+    expect(r.statusCode).toBe(200);
+    expect(rows.every(x => x.signed_out_at === '2026-12-03T09:05:00.000Z')).toBe(true);
+
+    expect((await call('GET', 'me', {}, memberEarlier)).body.user).toBeNull();
+    expect((await call('GET', 'me', {}, adminOtherDevice)).body.user).toBeNull();
+    expect((await call('GET', 'me', {}, `pg_session=${sessionCookie(r)}`)).body.user).toMatchObject({ id: admin.id });
+
+    vi.setSystemTime(new Date('2026-12-03T09:10:00Z'));
+    const again = await call('POST', 'password-login', { username: 'member', password: 'member-password' });
+    expect((await call('GET', 'me', {}, `pg_session=${sessionCookie(again)}`)).body.user).toMatchObject({ id: member.id });
+  });
+
+  it('says clearly when the "sign everyone out" database change has not been run yet', async () => {
+    signOutColumn = false;
+    const r = await call('POST', 'admin-sign-out-everyone', {}, asUser(admin.id as string));
+    expect(r.statusCode).toBe(503);
+    expect(r.body.error).toMatch(/2026-12-03-sign-out-everyone\.sql/);
+  });
 
   it('only admins can create accounts or see the list', async () => {
     expect((await call('POST', 'admin-create-user', { username: 'new.one', name: 'New One' }, asUser(member.id as string))).statusCode).toBe(403);

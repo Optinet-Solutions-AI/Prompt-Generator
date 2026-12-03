@@ -13,6 +13,10 @@
  * blocked account is refused on its next request (requireUser re-reads the
  * profile every time). Drive and Higgsfield connections are stored server-side.
  *
+ * "Sign everyone out" (admins, Manage accounts) stamps profiles.signed_out_at;
+ * any sign-in made before that moment is then refused, on every device. The
+ * cookie itself isn't stored anywhere, so this is the only way to end it early.
+ *
  * Underscore file = helper, not its own Vercel route.
  */
 import crypto from 'node:crypto';
@@ -51,6 +55,9 @@ export interface Profile {
   must_change_password?: boolean;
   failed_logins?: number;
   locked_until?: string | null;
+  /** Sign-ins made before this moment are refused ("Sign everyone out").
+   *  Optional: rows read before supabase/migrations/2026-12-03-sign-out-everyone.sql don't have it. */
+  signed_out_at?: string | null;
 }
 
 function secret(): string {
@@ -72,14 +79,20 @@ export function makeSessionValue(profileId: string): string {
   return `${payload}.${sign(payload)}`;
 }
 
-function readSessionValue(value: string): string | null {
+/**
+ * The profile id inside a genuine, unexpired cookie, and when it was made.
+ * "When it was made" is worked out from the expiry (always made + SESSION_DAYS),
+ * so it also works for cookies handed out before this was added.
+ */
+function readSessionValue(value: string): { uid: string; issuedAt: number } | null {
   const [payload, sig] = value.split('.');
   if (!payload || !sig) return null;
   const expected = sign(payload);
   if (sig.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return null;
   try {
     const { uid, exp } = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
-    return typeof uid === 'string' && Date.now() < exp ? uid : null;
+    return typeof uid === 'string' && typeof exp === 'number' && Date.now() < exp
+      ? { uid, issuedAt: exp - SESSION_SECONDS * 1000 } : null;
   } catch { return null; }
 }
 
@@ -151,6 +164,9 @@ export async function sb(path: string, init: RequestInit = {}) {
     if (text.includes("'public.item_shares'") && text.includes('schema cache')) {
       throw new AuthError(503, 'Sharing single items is not set up yet — run supabase/migrations/2026-09-29-item-shares.sql in Supabase.');
     }
+    if (text.includes('signed_out_at') && text.includes('schema cache')) {
+      throw new AuthError(503, 'Signing everyone out is not set up yet — run supabase/migrations/2026-12-03-sign-out-everyone.sql in Supabase.');
+    }
     if (/profiles|library_shares/.test(text) && text.includes('schema cache')) {
       throw new AuthError(503, 'Run the user-accounts SQL in Supabase first (supabase/migrations/2026-09-29-user-accounts.sql).');
     }
@@ -169,11 +185,17 @@ export async function updateProfile(id: string, fields: Partial<Profile>) {
   await sb(`profiles?id=eq.${id}`, { method: 'PATCH', headers: { Prefer: 'return=minimal' }, body: JSON.stringify(fields) });
 }
 
-/** The signed-in profile, or null (no/invalid/expired cookie, or deleted profile). */
+/**
+ * The signed-in profile, or null (no/invalid/expired cookie, deleted profile,
+ * or a sign-in made before an admin signed everyone out).
+ */
 export async function currentProfile(req: VercelRequest): Promise<Profile | null> {
   const value = readCookie(req, SESSION_COOKIE);
-  const uid = value ? readSessionValue(value) : null;
-  return uid ? getProfileById(uid) : null;
+  const session = value ? readSessionValue(value) : null;
+  if (!session) return null;
+  const p = await getProfileById(session.uid);
+  if (p?.signed_out_at && session.issuedAt < Date.parse(p.signed_out_at)) return null;
+  return p;
 }
 
 /** For protected routes: an APPROVED signed-in user, or a 401/403 error. */

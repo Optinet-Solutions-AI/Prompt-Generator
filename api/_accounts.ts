@@ -7,6 +7,7 @@
  *   GET  ?action=admin-users           → every account (admins only)
  *   POST ?action=admin-create-user     → { username, name, email? } → { temp_password } shown ONCE
  *   POST ?action=admin-reset-password  → { id } → { temp_password } shown ONCE
+ *   POST ?action=admin-sign-out-everyone → every sign-in made before now stops working
  *
  * FIRST SIGN-IN: someone signing in with a temporary password gets NO session
  * yet — only a 15-minute "change your password" token. They're signed in only
@@ -182,6 +183,22 @@ async function adminResetPassword(req: VercelRequest, body: Record<string, unkno
 }
 
 /**
+ * "Sign everyone out": every sign-in made before now stops working, on every
+ * device and for every account, admins included. Passwords don't change, so
+ * people simply sign in again. The admin who pressed it gets a fresh sign-in
+ * on this device, so they can carry on.
+ */
+async function adminSignOutEveryone(req: VercelRequest, res: VercelResponse) {
+  const admin = await requireAdmin(req);
+  // Supabase refuses an update with no filter; every row has an id.
+  await sb('profiles?id=not.is.null', {
+    method: 'PATCH', headers: { Prefer: 'return=minimal' }, body: JSON.stringify({ signed_out_at: new Date().toISOString() }),
+  });
+  setSessionCookie(req, res, admin.id);
+  return { success: true };
+}
+
+/**
  * Runs one of the account actions. Returns undefined when `action` isn't one
  * of them, so auth.ts can carry on with its own list.
  */
@@ -194,6 +211,7 @@ export async function accountsAction(
     if (req.method === 'GET' && action === 'admin-users') return await adminUsers(req);
     if (req.method === 'POST' && action === 'admin-create-user') return await adminCreateUser(req, body);
     if (req.method === 'POST' && action === 'admin-reset-password') return await adminResetPassword(req, body);
+    if (req.method === 'POST' && action === 'admin-sign-out-everyone') return await adminSignOutEveryone(req, res);
     return undefined;
   } catch (err) {
     throw setupHint(err);

@@ -57,6 +57,52 @@ describe('staying signed in', () => {
   });
 });
 
+describe('"Sign everyone out"', () => {
+  // What the profiles row says: when an admin last signed everyone out
+  // (undefined = the database change for it hasn't been run yet).
+  let signedOutAt: string | null | undefined;
+  beforeEach(() => {
+    process.env.SESSION_SECRET = 'x'.repeat(40);
+    process.env.SUPABASE_URL = 'https://db.example';
+    process.env.SUPABASE_SERVICE_ROLE_KEY = 'service-key';
+    signedOutAt = null;
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      const id = decodeURIComponent(String(url)).match(/id=eq\.([^&]+)/)?.[1];
+      return new Response(JSON.stringify([{ id, status: 'approved', signed_out_at: signedOutAt }]), { status: 200 });
+    }));
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-03T09:00:00Z'));
+  });
+  afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+  /** A request carrying a sign-in cookie made right now. */
+  const signInNow = () => { const r = res(); setSessionCookie(req(), r, UID); return req(undefined, r.headers['set-cookie'].split(';')[0]); };
+
+  it('refuses a sign-in made before everyone was signed out', async () => {
+    const before = signInNow();
+    vi.setSystemTime(Date.now() + 60_000);
+    signedOutAt = new Date().toISOString();
+    expect(await currentProfile(before)).toBeNull();
+  });
+
+  it('accepts a sign-in made at the same moment or after', async () => {
+    signedOutAt = new Date().toISOString();
+    const sameMoment = signInNow();
+    vi.setSystemTime(Date.now() + 60_000);
+    const later = signInNow();
+    expect((await currentProfile(sameMoment))?.id).toBe(UID);
+    expect((await currentProfile(later))?.id).toBe(UID);
+  });
+
+  it('changes nothing for someone never signed out, or before the database change is run', async () => {
+    const c = signInNow();
+    for (const v of [null, undefined]) {
+      signedOutAt = v;
+      expect((await currentProfile(c))?.id).toBe(UID);
+    }
+  });
+});
+
 describe('whose library someone may open', () => {
   const OWNER = '96bd042c-0000-4000-8000-0000000000aa';
   const BLOCKED = '96bd042c-0000-4000-8000-0000000000bb';

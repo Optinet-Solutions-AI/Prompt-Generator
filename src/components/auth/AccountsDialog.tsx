@@ -6,9 +6,11 @@
  *     sign-in the person must choose their own.
  *   • Reset someone's password (forgotten, or locked after 5 wrong tries).
  *   • See everyone: how they sign in, whether Drive is connected, last seen.
+ *   • Sign everyone out: every sign-in on every device ends (passwords stay);
+ *     the admin who presses it stays signed in on this device.
  */
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { Check, Copy, KeyRound, Loader2, UserPlus, Users } from 'lucide-react';
+import { Check, Copy, KeyRound, Loader2, LogOut, UserPlus, Users } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -72,6 +74,9 @@ export function AccountsDialog({ open, onOpenChange }: { open: boolean; onOpenCh
   const [issued, setIssued] = useState<{ who: string; password: string } | null>(null);
   const [confirmReset, setConfirmReset] = useState<string | null>(null);
   const [resetting, setResetting] = useState<string | null>(null);
+  // "Sign everyone out" (asks once before doing it)
+  const [confirmSignOutAll, setConfirmSignOutAll] = useState(false);
+  const [signingOutAll, setSigningOutAll] = useState(false);
 
   const load = useCallback(() => {
     setLoading(true); setLoadError('');
@@ -81,7 +86,7 @@ export function AccountsDialog({ open, onOpenChange }: { open: boolean; onOpenCh
       .finally(() => setLoading(false));
   }, []);
 
-  useEffect(() => { if (open) load(); else { setIssued(null); setConfirmReset(null); } }, [open, load]);
+  useEffect(() => { if (open) load(); else { setIssued(null); setConfirmReset(null); setConfirmSignOutAll(false); } }, [open, load]);
 
   const onName = (v: string) => { setName(v); if (!usernameEdited) setUsername(suggestUsername(v)); };
 
@@ -112,6 +117,19 @@ export function AccountsDialog({ open, onOpenChange }: { open: boolean; onOpenCh
       toast.error(err instanceof Error ? err.message : 'Could not reset the password');
     } finally {
       setResetting(null);
+    }
+  };
+
+  const signOutEveryone = async () => {
+    setSigningOutAll(true);
+    try {
+      await authApi.adminSignOutEveryone();
+      setConfirmSignOutAll(false);
+      toast.success('Everyone has been signed out. You are still signed in here.');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Could not sign everyone out');
+    } finally {
+      setSigningOutAll(false);
     }
   };
 
@@ -201,6 +219,27 @@ export function AccountsDialog({ open, onOpenChange }: { open: boolean; onOpenCh
               )}
             </div>
           ))}
+        </div>
+
+        <div className="rounded-xl border border-border p-4 space-y-2">
+          <p className="text-sm font-medium text-foreground flex items-center gap-2"><LogOut className="w-4 h-4 text-primary" />Sign everyone out</p>
+          <p className="text-xs text-muted-foreground">
+            Ends every sign-in on every device, for every account (yours on other devices too). Passwords don't
+            change: people just sign in again. You stay signed in here.
+          </p>
+          {confirmSignOutAll ? (
+            <span className="flex flex-wrap items-center gap-1.5 text-xs">
+              <span className="text-muted-foreground">Everyone will have to sign in again.</span>
+              <Button size="sm" variant="destructive" className="h-7" disabled={signingOutAll} onClick={signOutEveryone}>
+                {signingOutAll && <Loader2 className="w-3.5 h-3.5 mr-1 animate-spin" />}Sign everyone out
+              </Button>
+              <Button size="sm" variant="ghost" className="h-7" onClick={() => setConfirmSignOutAll(false)}>Cancel</Button>
+            </span>
+          ) : (
+            <Button size="sm" variant="outline" className="h-7 gap-1.5" onClick={() => setConfirmSignOutAll(true)}>
+              <LogOut className="w-3.5 h-3.5" />Sign everyone out…
+            </Button>
+          )}
         </div>
       </DialogContent>
     </Dialog>

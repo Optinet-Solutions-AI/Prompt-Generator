@@ -75,6 +75,8 @@ export const authApi = {
   adminCreateUser: (args: { username: string; name: string; email?: string }) =>
     call<{ user: Account; temp_password: string }>('admin-create-user', args),
   adminResetPassword: (id: string) => call<{ temp_password: string }>('admin-reset-password', { id }),
+  /** Ends every sign-in made before now, on every device. The admin stays signed in on this one. */
+  adminSignOutEveryone: () => call<{ success: true }>('admin-sign-out-everyone', {}),
   users: () => call<{ users: Person[] }>('users'),
   // `everyone` comes only for admins: every person with a library, which admins may open.
   shares: () => call<{ sharing_with: Person[]; shared_with_me: Person[]; everyone?: Person[] }>('shares'),
